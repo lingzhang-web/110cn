@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Collections.Immutable;
+using System.Diagnostics;
+using System.Text.Json;
 using Serve100.Host;
 using Serve100.Infrastructure.Resources;
 using Serve100.Infrastructure.Storage;
@@ -19,6 +21,7 @@ public static class Client110MainMissionTests
         yield return ("110CN Main Mission republishes stored progress on claim rejection", ClaimRejectionRefresh);
         yield return ("110CN Main Mission chat, common inventory, special lobby, fame upgrade and hash migration", Client110Repairs);
         if (mySql) yield return ("MySQL C1981 disassembly, claim, rollback, character switch and return 219/220", NativeClaims);
+        if (mySql) yield return ("MySQL Main Mission fame skips receipt history, tracks worn jades and fences stale sessions", MissionFame);
     }
 
     private static Task RareMonsterClassification()
@@ -326,6 +329,76 @@ public static class Client110MainMissionTests
     {
         public ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
             => ValueTask.FromResult(result);
+    }
+
+    private static async Task MissionFame()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var token = deadline.Token;
+        await using var fixture = await MySqlTestDatabase.CreateAsync(token);
+        await using var lease = await MySqlLocalEntryTests.Activate(fixture);
+        var store = new MySqlStateStore(lease);
+        var account = MySqlLocalEntryTests.Commit(await store.PrepareLoginAsync(Guid.NewGuid(), token));
+        account = MySqlLocalEntryTests.Commit(await store.PrepareSaveAsync(account,
+            account with { Phase = LocalEntryPhase.CharacterList }, false, token));
+        var template = new CommerceIntegrationTests.Characters().Get(0)!;
+        foreach (string name in new[] { "测试名望甲", "测试名望乙" })
+            account = MySqlLocalEntryTests.Commit(await store.PrepareCreateAsync(account, name, template, 100, token));
+        account = MySqlLocalEntryTests.Commit(await store.PrepareSaveAsync(account,
+            account with { Phase = LocalEntryPhase.TownReady, Selected = account.Characters[0] }, false, token));
+        var other = account.Characters[1].Id;
+        var jade = new LocalItemTemplate(400410174, LocalItemKind.WeiyangOdd, 0, 99, ushort.MaxValue, 1, 0, 1,
+            ushort.MaxValue, new string('A', 64)) { Weiyang = new LocalWeiyangItemMetadata(0, 2, "[sealing]") };
+        var body = new string('R', 65500);
+        var history = JsonSerializer.SerializeToUtf8Bytes(Enumerable.Range(0, 128).ToDictionary(
+            i => $"history:{i}", i => new LocalRewardReceipt($"history:{i}", body, "ok", 1)));
+        await using (var db = await fixture.Factory.OpenAsync(token))
+        {
+            using var sql = db.CreateCommand();
+            sql.CommandText = """
+                UPDATE local_character_receipts SET receipts_json=@history WHERE character_id=@id;
+                INSERT INTO local_item_assets(account,character_id,instance_id,template_json,count,location,slot,attributes_json,raw119,detail)
+                SELECT account,id,@uid,@template,1,47,200,@attributes,@raw,X'' FROM local_entry_characters WHERE id=@id;
+                """;
+            sql.Parameters.AddWithValue("@id", other);
+            sql.Parameters.AddWithValue("@history", history);
+            sql.Parameters.AddWithValue("@uid", Guid.NewGuid().ToString("N"));
+            sql.Parameters.AddWithValue("@template", JsonSerializer.SerializeToUtf8Bytes(jade));
+            sql.Parameters.AddWithValue("@attributes", JsonSerializer.SerializeToUtf8Bytes(new LocalItemAttributes(1, 0)
+                { WeiyangOdd = new LocalWeiyangOddState(new LocalWeiyangOddOption(6, -30, 0), null, null, null) }));
+            sql.Parameters.AddWithValue("@raw", new byte[119]);
+            Check.Equal(2, await sql.ExecuteNonQueryAsync(token));
+        }
+        int calls = 0, seenReceipts = 0;
+        store.InitializeClient110MainMission(new Client110MainMissionCatalog([], [], [], [], 1, [], "test")
+        {
+            FameResolver = (profile, assets) =>
+            {
+                ++calls;
+                seenReceipts += assets.Receipts.Count;
+                Check.True(assets.Current(profile));
+                Check.True(assets.Worn.Select(i => i.InstanceId).SequenceEqual(profile.Selected!.Worn.Select(i => i.InstanceId)));
+                return assets.Items.Any(i => i.Location == 47 && i.Slot == 200) ? 777u : 100u;
+            }
+        });
+        long allocated = GC.GetTotalAllocatedBytes(true);
+        var watch = Stopwatch.StartNew();
+        Check.Equal(777u, await store.ReadClient110MainMissionFameAsync(account, token));
+        double first = watch.Elapsed.TotalMilliseconds;
+        long bytes = GC.GetTotalAllocatedBytes(true) - allocated;
+        watch.Restart();
+        Check.Equal(777u, await store.ReadClient110MainMissionFameAsync(account, token));
+        Console.WriteLine($"MISSION_FAME historyBytes={history.Length} firstMs={first:F2} firstAllocated={bytes} repeatMs={watch.Elapsed.TotalMilliseconds:F2} receipts={seenReceipts}");
+        Check.Equal(0, seenReceipts);
+        Check.Equal(2, calls);
+        await Check.ThrowsAsync<LocalEntryLeaseException>(() => store.ReadClient110MainMissionFameAsync(
+            account with { Epoch = account.Epoch + 1 }, token));
+        await MySqlCounterTests.ExecuteAsync(fixture.Factory, $"""
+            UPDATE local_item_assets SET slot=2 WHERE character_id={other} AND location=47 AND slot=200;
+            UPDATE local_entry_characters SET revision=revision+1 WHERE id={other};
+            """, token);
+        Check.Equal(100u, await store.ReadClient110MainMissionFameAsync(account, token));
+        Check.Equal(4, calls);
     }
 
     private static async Task NativeClaims()

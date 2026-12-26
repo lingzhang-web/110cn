@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Data;
+using System.Diagnostics;
 using System.Text.Json;
 using MySqlConnector;
 using Serve100.Game;
@@ -11,6 +12,7 @@ internal sealed partial class MySqlStateStore : IClient110MainMissionStore
     private const int MainMissionCacheLimit = 64;
     private readonly object _mainMissionCacheGate = new();
     private readonly Dictionary<string, MainMissionAccount> _mainMissionCache = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, MissionFameMemo> _missionFame = new(StringComparer.Ordinal);
     private Client110MainMissionCatalog? _mainMissionCatalog;
     private Func<uint, bool>? _mainMissionNamedMonster;
 
@@ -19,7 +21,10 @@ internal sealed partial class MySqlStateStore : IClient110MainMissionStore
         _mainMissionCatalog = catalog;
         _mainMissionNamedMonster = isNamedMonster;
         lock (_mainMissionCacheGate)
+        {
             _mainMissionCache.Clear();
+            _missionFame.Clear();
+        }
     }
 
     private MainMissionAccount? GetCachedMainMission(string account)
@@ -114,25 +119,125 @@ internal sealed partial class MySqlStateStore : IClient110MainMissionStore
             await using var db = await _factory.OpenAsync(token);
             await using var transaction = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,
                 isReadOnly: true, cancellationToken: token);
-            return await ReadMainMissionAccountFameAsync(db, transaction, account, token);
+            return await ReadMainMissionAccountFameAsync(db, transaction, account, token, readOnly: true);
         }
         catch (MySqlException error) { throw new LocalEntryPersistenceException("MainMissionFameQuery", error); }
     }
 
-    private async Task<uint> ReadMainMissionAccountFameAsync(MySqlConnection db, MySqlTransaction transaction,
-        LocalAccountSnapshot account, CancellationToken token)
+    // Keep only a number and version stamps. A prepared writer must always compute
+    // against its own transaction, and must never populate this cache before commit.
+    private sealed record MissionFameMemo(Guid Owner, long Epoch, long AssetRevision,
+        ImmutableArray<(ushort Id, long Revision)> Characters, uint Best)
     {
-        if (_mainMissionCatalog?.FameResolver is not { } fame) return 0;
-        var roster = await ReadLocalSnapshot(db, transaction, token, account.Account, validateGlobalAssets: false);
-        FenceAssetVersions(roster, account);
-        uint best = 0;
-        foreach (var character in roster.Characters)
+        public bool Matches(LocalAccountSnapshot roster)
         {
-            var profile = roster with { Selected = character };
-            var assets = await ReadAssets(db, transaction, profile, token);
-            best = Math.Max(best, fame(profile, assets));
+            if (roster.OwnerGuid != Owner || roster.Epoch != Epoch || roster.AssetRevision != AssetRevision ||
+                roster.Characters.Length != Characters.Length) return false;
+            for (int i = 0; i < Characters.Length; ++i)
+                if (Characters[i] != (roster.Characters[i].Id, roster.Characters[i].Revision)) return false;
+            return true;
         }
-        return best;
+    }
+
+    private async Task<uint> ReadMainMissionAccountFameAsync(MySqlConnection db, MySqlTransaction transaction,
+        LocalAccountSnapshot account, CancellationToken token, bool readOnly = false)
+    {
+        var catalog = _mainMissionCatalog;
+        if (catalog?.FameResolver is not { } fame) return 0;
+        long start = Stopwatch.GetTimestamp();
+        string stage = "roster";
+        int count = 0;
+        long rosterMs = -1, jadeMs = -1;
+        try
+        {
+            // The roster already contains worn gear, special assets, stats and collection boxes.
+            var roster = await ReadLocalSnapshot(db, transaction, token, account.Account, validateGlobalAssets: false);
+            FenceAssetVersions(roster, account);
+            token.ThrowIfCancellationRequested();
+            rosterMs = (long)Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            count = roster.Characters.Length;
+            if (readOnly)
+            {
+                lock (_mainMissionCacheGate)
+                    if (ReferenceEquals(catalog, _mainMissionCatalog) &&
+                        _missionFame.TryGetValue(account.Account, out var cached) && cached.Matches(roster))
+                    {
+                        stage = "hit";
+                        return cached.Best;
+                    }
+            }
+
+            stage = "jade";
+            long jadeStart = Stopwatch.GetTimestamp();
+            var jades = await ReadMissionJadesAsync(db, transaction, roster, token);
+            jadeMs = (long)Stopwatch.GetElapsedTime(jadeStart).TotalMilliseconds;
+            stage = "compute";
+            uint best = 0;
+            bool cacheable = readOnly;
+            foreach (var character in roster.Characters)
+            {
+                token.ThrowIfCancellationRequested();
+                // An expiring collection bead can affect other characters without a revision change.
+                if (character.Gameplay.CollectBox?.Beads.Any(b =>
+                    LocalFixedExpirationPolicy.EffectiveExpiry(b.Item) is not null ||
+                    LocalFixedExpirationPolicy.EffectiveResourceExpiration(b.Item.Template) is not null) == true)
+                    cacheable = false;
+                var worn = character.Worn;
+                var assets = new LocalAssetsSnapshot(roster.OwnerGuid, roster.Epoch, character.Id, character.Revision,
+                    worn.Where(i => i.Template.Kind == LocalItemKind.Weapon).Select(LocalItemRules.ToWeapon).ToImmutableArray())
+                {
+                    Items = worn.Where(i => i.Template.Kind != LocalItemKind.Weapon)
+                        .Concat(jades[character.Id]).ToImmutableArray(),
+                    AccountRevision = roster.AssetRevision
+                };
+                best = Math.Max(best, fame(roster with { Selected = character }, assets));
+            }
+            if (cacheable)
+            {
+                var memo = new MissionFameMemo(roster.OwnerGuid, roster.Epoch, roster.AssetRevision,
+                    roster.Characters.Select(c => (c.Id, c.Revision)).ToImmutableArray(), best);
+                lock (_mainMissionCacheGate)
+                {
+                    if (ReferenceEquals(catalog, _mainMissionCatalog))
+                    {
+                        if (_missionFame.Count >= MainMissionCacheLimit && !_missionFame.ContainsKey(account.Account))
+                            _missionFame.Clear();
+                        _missionFame[account.Account] = memo;
+                    }
+                }
+            }
+            stage = "computed";
+            return best;
+        }
+        finally
+        {
+            _factory.ObserveSlow("mission_fame", start, (stage, count, readOnly, rosterMs, jadeMs),
+                static s => $"stage={s.stage} characters={s.count} readOnly={s.readOnly} rosterMs={s.rosterMs} jadeMs={s.jadeMs}");
+        }
+    }
+
+    private async Task<ILookup<ushort, LocalItemAsset>> ReadMissionJadesAsync(
+        MySqlConnection db, MySqlTransaction transaction, LocalAccountSnapshot roster, CancellationToken token)
+    {
+        using var query = db.CreateCommand();
+        query.Transaction = transaction;
+        query.CommandText = """
+            SELECT i.character_id,i.instance_id,i.template_json,i.count,i.location,i.slot,i.attributes_json,i.raw119,i.detail,
+                   i.account=c.account
+            FROM local_item_assets i JOIN local_entry_characters c ON c.id=i.character_id
+            WHERE c.account=@account AND i.location=@odd AND i.slot BETWEEN 200 AND 208
+            ORDER BY i.character_id,i.slot
+            """;
+        query.Parameters.AddWithValue("@account", roster.Account);
+        query.Parameters.AddWithValue("@odd", LocalWeiyangAssetRules.OddInventory);
+        await using var rows = await query.ExecuteReaderAsync(token);
+        var items = new List<(ushort Character, LocalItemAsset Item)>();
+        while (await rows.ReadAsync(token))
+        {
+            RequireMatchingAssetAccount(rows, 9);
+            items.Add((checked((ushort)rows.GetInt64(0)), ReadLocalItemAsset(rows, 1)));
+        }
+        return items.ToLookup(x => x.Character, x => x.Item);
     }
 
     public async ValueTask<IPreparedLocalAssetsWrite> PrepareClient110MainMissionAsync(LocalAccountSnapshot account,
