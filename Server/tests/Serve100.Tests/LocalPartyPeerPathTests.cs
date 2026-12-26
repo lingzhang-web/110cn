@@ -11,7 +11,7 @@ internal static class LocalPartyPeerPathTests
     {
         yield return ("Party P2P chooses public direct, same LAN, or a UDP leg before native binding",Choose);
         yield return ("Party P2P SameOperator policy, NAT0/NAT4/NAT3 rules, CGNAT exclusion, near-relay & virtual-LAN direct",DirectFirstAndVirtualLan);
-        yield return ("Party P2P failure memory (24h pair + 2-peer account demotion) and STUN per-IP rate limit / SplitPort detection",FailureMemoryAndStunSymmetry);
+        yield return ("Party P2P failure memory (short pair cooldown, distinct groups and peers) and STUN per-IP rate limit / SplitPort detection",FailureMemoryAndStunSymmetry);
         yield return ("Gateway signs the actual peer IP and accepts account-only legacy proofs",Gateway);
     }
     private static Task Choose()
@@ -100,20 +100,26 @@ internal static class LocalPartyPeerPathTests
         var clock = new ManualClock(new DateTimeOffset(2026, 11, 29, 8, 0, 0, TimeSpan.Zero));
         var mem = new LocalPartyP2pFailureMemory(clock);
         Check.True(!mem.IsDirectBlocked("accA", "accB", out _));
-        // 1 failed pair blocks (accA, accB) for 24h without demoting accA against other peers.
-        mem.RecordPairDirectFailure("accA", "accB");
-        Check.True(mem.IsDirectBlocked("accA", "accB", out string? r1) && r1 == "PairFail24h");
-        Check.True(!mem.IsDirectBlocked("accA", "accC", out _));
-        Check.True(!mem.IsAccountDemoted("accA"));
-        // Failing against a 2nd distinct peer demotes accA for 24h.
-        mem.RecordPairDirectFailure("accA", "accC");
-        Check.True(mem.IsAccountDemoted("accA"));
-        Check.True(mem.IsDirectBlocked("accA", "accD", out string? r2) && r2 == "AccountDemoted24h");
-        Check.True(!mem.IsAccountDemoted("accB"));
-        // After 24h+1m, both pair failure and account demotion expire automatically.
-        clock.Current += TimeSpan.FromHours(24) + TimeSpan.FromMinutes(1);
+        mem.RecordPairDirectFailure("accA", "accB", "bakal:1");
+        mem.RecordPairDirectFailure("accA", "accC", "bakal:1");
+        mem.RecordPairDirectFailure("accB", "accC", "bakal:1");
+        Check.True(mem.IsDirectBlocked("ACCB", "accA", out string? r1) && r1 == "PairFail10m");
+        foreach (var a in new[] { "accA", "accB", "accC" })
+            Check.True(!mem.IsDirectBlocked(a, "accD", out _) && !mem.IsAccountDemoted(a));
+
+        clock.Current += TimeSpan.FromMinutes(10);
         Check.True(!mem.IsDirectBlocked("accA", "accB", out _));
+        mem.RecordPairDirectFailure("accA", "accB", "bakal:2");
+        Check.True(!mem.IsAccountDemoted("accA")); // Same opponent, even across groups.
+        mem.RecordPairDirectFailure("accA", "accD", "bakal:2");
+        Check.True(mem.IsDirectBlocked("accA", "accE", out string? r2) && r2 == "AccountDemoted10m");
+        Check.True(!mem.IsAccountDemoted("accB"));
+        clock.Current += TimeSpan.FromMinutes(10);
+        Check.True(!mem.IsDirectBlocked("accA", "accD", out _));
         Check.True(!mem.IsAccountDemoted("accA"));
+        clock.Current += TimeSpan.FromMinutes(31);
+        mem.RecordPairDirectFailure("accB", "accF", "bakal:3");
+        Check.True(!mem.IsAccountDemoted("accB"));
 
         // Verify per-IP STUN rate limit isolation and SplitPort vs SamePort detection.
         var opts = new ServerOptions { NativeP2pAddress = "127.0.0.1", NativeP2pAdvertisedAddress = "127.0.0.1", NativeP2pPrimaryPort = 0, NativeP2pSecondaryPort = 0 };

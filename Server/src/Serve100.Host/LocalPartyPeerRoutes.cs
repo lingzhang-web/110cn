@@ -24,6 +24,9 @@ internal sealed class LocalPartyPeerRoutes(LocalPartyUdpRelay udpRelay, IPAddres
 
     internal void ResetLearnedPort(Guid sessionId) => udpRelay.ResetLearnedPort(sessionId);
 
+    internal bool NeedsRaidRefresh(Guid party,Guid session,Guid peer) =>
+        udpRelay.NeedsRaidRefresh(party,session,peer);
+
     internal void RetireStale()
     {
         udpRelay.RetireStale();

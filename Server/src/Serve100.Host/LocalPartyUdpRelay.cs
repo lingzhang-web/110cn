@@ -52,6 +52,7 @@ public sealed class LocalPartyUdpRelay : IAsyncDisposable
         public IPEndPoint? Learned;
         public bool LearnedViaPrimary;
         public long LastReceivedTimestamp;
+        public readonly DirectionWatch Flow=new();
         private long _window = Stopwatch.GetTimestamp();
         private long _lastRateLimitLog;
         private int _packets, _bytes;
@@ -66,6 +67,7 @@ public sealed class LocalPartyUdpRelay : IAsyncDisposable
                 Learned = null;
                 LearnedViaPrimary = false;
                 LastReceivedTimestamp = 0;
+                Flow.Reset();
             }
             Member = member;
         }
@@ -115,6 +117,38 @@ public sealed class LocalPartyUdpRelay : IAsyncDisposable
             _packets++;
             _bytes += bytes;
             return true;
+        }
+    }
+
+    // Only admitted traffic counts. A loading pause, an idle lobby or initial
+    // NAT learning must not look like an established peer that stopped sending.
+    internal sealed class DirectionWatch
+    {
+        private long _start, _last;
+        private int _count;
+        public void Reset() { _start=_last=0; _count=0; }
+        public void Observe(long now)
+        {
+            if(_last==0 || now-_last>2*Stopwatch.Frequency) { _start=now; _count=0; }
+            _last=now;
+            if(_count<16)_count++;
+        }
+        public bool MissingReverse(long now,DirectionWatch other) =>
+            _count>=16 && other._last!=0 && now-_last<=2*Stopwatch.Frequency
+            && now-Math.Max(_start,other._last)>=8*Stopwatch.Frequency;
+    }
+
+    internal bool NeedsRaidRefresh(Guid party, Guid session, Guid peer)
+    {
+        var key=session.CompareTo(peer)<0?(party,session,peer):(party,peer,session);
+        Pair? pair;
+        lock(_gate) if(!_pairs.TryGetValue(key,out pair))return false;
+        lock(pair.Sync)
+        {
+            if(pair.Closed)return false;
+            long now=Stopwatch.GetTimestamp();
+            return pair.First.Flow.MissingReverse(now,pair.Second.Flow)
+                ||pair.Second.Flow.MissingReverse(now,pair.First.Flow);
         }
     }
 
@@ -258,6 +292,7 @@ public sealed class LocalPartyUdpRelay : IAsyncDisposable
             : DefaultReceiveBufferBytes;
         var buffer = new byte[initialSize];
         var any = new IPEndPoint(IPAddress.Any, 0);
+        long lastDelayLog = 0, lastSilentLog = 0;
         try
         {
             while (true)
@@ -271,6 +306,7 @@ public sealed class LocalPartyUdpRelay : IAsyncDisposable
                 try { received = await owner.Socket.ReceiveFromAsync(buffer.AsMemory(), SocketFlags.None, any); }
                 catch (SocketException e) when (e.SocketErrorCode is SocketError.MessageSize or SocketError.ConnectionReset or SocketError.ConnectionRefused)
                 { continue; }
+                long receivedAt = Environment.TickCount64;
                 int count = received.ReceivedBytes;
                 var source = (IPEndPoint)received.RemoteEndPoint;
                 if (count == 0) continue;
@@ -309,6 +345,7 @@ public sealed class LocalPartyUdpRelay : IAsyncDisposable
                 bool shouldLogLimit = false;
                 bool relearned = false;
                 bool relockLimited = false;
+                long silentMs = 0;
                 IPEndPoint? oldLearned = null;
                 lock (pair.Sync)
                 {
@@ -343,6 +380,13 @@ public sealed class LocalPartyUdpRelay : IAsyncDisposable
                     owner.Learned = source;
                     owner.LearnedViaPrimary = isPrimary;
                     owner.LastReceivedTimestamp = now;
+                    owner.Flow.Observe(now);
+                    if ((lastSilentLog==0 || now-lastSilentLog>=30*Stopwatch.Frequency)
+                        && owner.Flow.MissingReverse(now,peer.Flow))
+                    {
+                        lastSilentLog=now;
+                        silentMs=(long)Stopwatch.GetElapsedTime(peer.LastReceivedTimestamp,now).TotalMilliseconds;
+                    }
                     targetDestination = peer.Learned;
                     peerMember = peer.Member;
                     ownerMember = owner.Member;
@@ -358,11 +402,21 @@ public sealed class LocalPartyUdpRelay : IAsyncDisposable
                 if (relearned)
                     _logger?.LogInformation("PartyUdpRelayPortRelearned Session={Session} LegPort={Port} Old={Old} New={New} Primary={Primary}",
                         ownerMember.SessionId, owner.Port, oldLearned, source, isPrimary);
+                if (silentMs>0)
+                    _logger?.LogWarning("PartyUdpRelayOneWay ActivePort={ActivePort} SilentPort={SilentPort} SilentMs={SilentMs}",
+                        owner.Port,peer.Port,silentMs);
                 if (targetDestination == null || !ValidPort(peerMember, ownerMember, targetDestination.Port)) continue;
                 // Nonblocking UDP send runs outside both _gate and pair.Sync to avoid cross-party head-of-line lock contention.
                 try { peer.Socket.SendTo(buffer, 0, count, SocketFlags.None, targetDestination); }
                 catch (SocketException) { /* Datagram delivery is best effort. */ }
                 catch (ObjectDisposedException) { return; }
+                long finishedAt = Environment.TickCount64;
+                if (finishedAt - receivedAt >= 100 && (lastDelayLog == 0 || finishedAt - lastDelayLog >= 5000))
+                {
+                    lastDelayLog = finishedAt;
+                    _logger?.LogWarning("PartyUdpRelayDelay ProcessingMs={ProcessingMs} LegPort={Port}",
+                        finishedAt - receivedAt, owner.Port);
+                }
             }
         }
         catch (ObjectDisposedException) { }
@@ -403,8 +457,8 @@ public sealed class LocalPartyUdpRelay : IAsyncDisposable
             {
                 lock (pair.Sync)
                 {
-                    if (pair.First.Member.SessionId == sessionId) { pair.First.Learned = null; pair.First.LearnedViaPrimary = false; pair.First.LastReceivedTimestamp = 0; }
-                    if (pair.Second.Member.SessionId == sessionId) { pair.Second.Learned = null; pair.Second.LearnedViaPrimary = false; pair.Second.LastReceivedTimestamp = 0; }
+                    if (pair.First.Member.SessionId == sessionId) { pair.First.Learned = null; pair.First.LearnedViaPrimary = false; pair.First.LastReceivedTimestamp = 0; pair.First.Flow.Reset(); }
+                    if (pair.Second.Member.SessionId == sessionId) { pair.Second.Learned = null; pair.Second.LearnedViaPrimary = false; pair.Second.LastReceivedTimestamp = 0; pair.Second.Flow.Reset(); }
                 }
             }
         }

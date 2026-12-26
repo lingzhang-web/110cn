@@ -188,6 +188,19 @@ internal static class LocalRaidSharedFrames
                 Companions=room.Companions.Select(companion=>new LocalDungeonWireCompanion(companion.Code,companion.Level,companion.Type,companion.ScriptIndex)).ToArray()};
     }
 
+    internal static IEnumerable<(ushort Opcode,byte[] Body)> PeerRooms110(LocalRaidSharedRun run,LocalPlayerIdentity recipient)
+    {
+        static bool Present(LocalRaidSharedRunMember m)=>m.Life is LocalRaidSharedMemberLife.Ready or LocalRaidSharedMemberLife.Dead
+            &&m.PersonalScene is not ({Active:true} or {AwaitingParentLoad:true});
+        if(run is not {Prepared:{RaidType:6,Mode:LocalRaidMode.Normal or LocalRaidMode.Hard},
+                Members.Length:>1,Phase:LocalDungeonPhase.Ready}
+            ||!run.Members.Any(m=>m.Identity==recipient&&Present(m)))yield break;
+        var wire=WireRun(run,recipient,create:false);
+        foreach(var peer in run.Members)
+            if(peer.Identity!=recipient&&Present(peer))
+                yield return (29,Client110DungeonPackets.RoomStateSharedN29(wire,peer.Slot));
+    }
+
     private static byte? SceneRecipientSlot(LocalRaidSharedRun run,LocalPlayerIdentity recipient,bool individualMove)
     {
         // Shared runs retain the original physical slots even when another member has left.

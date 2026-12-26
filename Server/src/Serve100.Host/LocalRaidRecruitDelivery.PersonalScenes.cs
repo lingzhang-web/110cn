@@ -7,16 +7,29 @@ namespace Serve100.Host;
 public sealed partial class LocalRaidRecruitDelivery
 {
     private async ValueTask SharedRoomReadyAsync(LocalPlayerConnectionView receiver,SharedReceipt receipt,
-        LocalRaidSharedRuntime runtime,Func<bool> guard,CancellationToken token,bool dead=false,bool client110=false)
+        LocalRaidSharedRuntime runtime,Func<bool> guard,CancellationToken token,bool dead=false,bool client110=false,LocalRaidSharedRun? room=null)
     {
         var character=receiver.Account.Selected!;var identity=receiver.Identity;
         var view=LocalEntryModule.View(character);
+        bool shared=client110&&room is {Prepared.RaidType:6,Members.Length:>1}
+            &&room.RunId==receipt.Run&&room.RoomGeneration==receipt.RoomGeneration;
+        if(shared)
+            await SharedBodiesAsync(identity,LocalRaidSharedFrames.PeerRooms110(room!,identity),guard,token);
         await SharedBodiesAsync(identity,new (ushort,byte[])[]
         {
             (37,LocalEntryModule.CharacterState(character)),
             (30,new byte[5]),(120,LocalEntryPackets.TownScene()),
             (36,client110?Client110EntryPackets.Fatigue(view):LocalEntryPackets.Fatigue(view)),(3,LocalDungeonPackets.State(identity.Uid))
         },guard,token);
+        if(shared&&room!.Prepared.Mode is LocalRaidMode.Normal or LocalRaidMode.Hard)
+            foreach(var peer in room.Members)
+            {
+                if(peer.Identity==identity||peer.Life is not (LocalRaidSharedMemberLife.Ready or LocalRaidSharedMemberLife.Dead)
+                    ||peer.PersonalScene is {Active:true} or {AwaitingParentLoad:true})continue;
+                await SendAsync(identity,3,LocalDungeonPackets.State(peer.Identity.Uid),0,guard,token);
+                if(peer.Life==LocalRaidSharedMemberLife.Dead)
+                    await SendAsync(identity,32,LocalRevivalPackets.State(peer.Identity.Uid,false),0,guard,token);
+            }
         if(dead)
             await SendAsync(identity,32,LocalRevivalPackets.State(identity.Uid,false),0,guard,token);
         if(runtime.Stage.Scope.RaidType==7&&runtime.Mechanics.Sanity is {} sanity)

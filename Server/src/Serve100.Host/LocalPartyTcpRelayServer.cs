@@ -53,16 +53,19 @@ public sealed class LocalPartyTcpRelayServer : IAsyncDisposable
 
     private readonly record struct AuthCacheEntry(string TargetOwner, long Version, long ExpiresMs, bool Allowed);
 
+    private readonly record struct QueuedFrame(byte[] Bytes, long EnqueuedAt);
+
     private sealed class Peer(TcpClient client)
     {
         public TcpClient Client { get; } = client;
         public NetworkStream Stream { get; } = client.GetStream();
         public IPAddress Address { get; } = ((IPEndPoint)client.Client.RemoteEndPoint!).Address.MapToIPv4();
-        public Channel<byte[]> Outbound { get; } = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(OutboundQueueCapacity)
+        public Channel<QueuedFrame> Outbound { get; } = Channel.CreateBounded<QueuedFrame>(new BoundedChannelOptions(OutboundQueueCapacity)
         {
             SingleReader = true,
             SingleWriter = false,
-            FullMode = BoundedChannelFullMode.DropWrite,
+            // TryWrite stays nonblocking. DropWrite reports success even when it discards a frame.
+            FullMode = BoundedChannelFullMode.Wait,
             AllowSynchronousContinuations = false
         });
         public TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -327,6 +330,7 @@ public sealed class LocalPartyTcpRelayServer : IAsyncDisposable
     {
         byte[] batch = new byte[WriteBatchBytes];
         var reader = peer.Outbound.Reader;
+        long lastDelayLog = 0;
         try
         {
             while (await reader.WaitToReadAsync(_stop.Token))
@@ -334,10 +338,18 @@ public sealed class LocalPartyTcpRelayServer : IAsyncDisposable
                 int offset = 0;
                 while (reader.TryPeek(out var next))
                 {
-                    if (offset > 0 && offset + next.Length > batch.Length)
+                    if (offset > 0 && offset + next.Bytes.Length > batch.Length)
                         break;
-                    if (!reader.TryRead(out var frame))
+                    if (!reader.TryRead(out var queued))
                         break;
+                    var frame = queued.Bytes;
+                    long now = Environment.TickCount64;
+                    if (now - queued.EnqueuedAt >= 100 && (lastDelayLog == 0 || now - lastDelayLog >= 5000))
+                    {
+                        lastDelayLog = now;
+                        _logger?.LogWarning("PartyTcpRelayDelay QueueMs={QueueMs} Pending={Pending}",
+                            now - queued.EnqueuedAt, reader.CanCount ? reader.Count : -1);
+                    }
                     if (offset == 0 && frame.Length > batch.Length)
                     {
                         await WriteChunkAsync(peer, frame);
@@ -370,7 +382,7 @@ public sealed class LocalPartyTcpRelayServer : IAsyncDisposable
     private void EnqueueFrame(Peer recipient, byte[] bytes, bool countAsForward)
     {
         if (!IsBound(recipient)) return;
-        if (recipient.Outbound.Writer.TryWrite(bytes))
+        if (recipient.Outbound.Writer.TryWrite(new(bytes, Environment.TickCount64)))
         {
             if (countAsForward) Interlocked.Increment(ref _forwarded);
         }

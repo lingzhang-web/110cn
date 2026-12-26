@@ -453,6 +453,9 @@ public sealed class Client110PartyConnectArbitrationModule(
     {
         var routes = anchor.PeerRoutes;
         if (routes is null) return;
+        // A roster refresh or a second timeout in the same raid is not a new sample.
+        int end = state.GroupKey.IndexOf(':', state.GroupKey.IndexOf(':') + 1);
+        string round = end < 0 ? state.GroupKey : state.GroupKey[..end];
         var members = state.Members;
         for (int i = 0; i < members.Length; i++)
         {
@@ -474,7 +477,9 @@ public sealed class Client110PartyConnectArbitrationModule(
                 string? accB = !string.IsNullOrWhiteSpace(ctxB.AuthenticatedAccount)
                     ? ctxB.AuthenticatedAccount
                     : ctxB.Session.Snapshot.Get<LocalAccountSnapshot>()?.Account;
-                routes.FailureMemory.RecordPairDirectFailure(accA, accB);
+                if ((state.StartedMemberMask & (1 << mA.Slot)) != 0 &&
+                    (state.StartedMemberMask & (1 << mB.Slot)) != 0)
+                    routes.FailureMemory.RecordPairDirectFailure(accA, accB, round);
             }
         }
     }
