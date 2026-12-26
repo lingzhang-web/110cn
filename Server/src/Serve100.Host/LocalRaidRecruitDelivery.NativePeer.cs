@@ -5,7 +5,10 @@ namespace Serve100.Host;
 
 public sealed partial class LocalRaidRecruitDelivery
 {
-    private sealed record NativePeerReceipt(Guid PartyId,byte[] Body,byte HostSlot);
+    private sealed record NativePeerReceipt(Guid PartyId,byte[] Body,byte HostSlot)
+    {
+        internal long LastRefresh {get;set;}
+    }
 
     private static bool DelaysCombatParty(LocalSharedRaid? raid) =>
         raid is {Mode:LocalRaidMode.Normal,RaidType:3 or 6 or 7}
@@ -76,7 +79,29 @@ public sealed partial class LocalRaidRecruitDelivery
         var previous=recipient.PeerTransport;
         bool changed=previous is null||previous.PartyId!=party.PartyId||previous.HostSlot!=peers.HostSlot
             ||!previous.Body.AsSpan().SequenceEqual(peers.Body);
-        if(!changed&&!rosterRequired)return;
+        if(!changed&&!rosterRequired)
+        {
+            // Never recreate a roster or a dungeon to repair one silent transport.
+            // Both clients retain their original slot, peer key and learned ports.
+            long now=Environment.TickCount64;
+            if(!recipient.Context.Client110Bridge || recipient.Context.PeerRoutes is not {} routes
+                || previous!.LastRefresh!=0 && now-previous.LastRefresh<30000
+                || !_recruiting.Snapshot.Runtimes.TryGetValue(party.RaidId,out var runtime)
+                || !runtime.Runs.TryGetValue(party.PartyId,out var room)
+                || room.Prepared is not {RaidType:6, Mode:LocalRaidMode.Normal or LocalRaidMode.Hard}
+                || room.Phase!=LocalDungeonPhase.Ready || room.AreaTransition
+                || !room.Members.Any(m=>m.Identity==identity&&InRoom(m))
+                || !room.Members.Any(m=>m.Identity!=identity&&InRoom(m)
+                    &&routes.NeedsRaidRefresh(party.PartyId,identity.Session.Id,m.Identity.Session.Id)))return;
+            bool StillHere()=>Current()&&_recruiting.Snapshot.Runtimes.TryGetValue(party.RaidId,out var active)
+                &&active.Runs.TryGetValue(party.PartyId,out var live)&&ReferenceEquals(live,room);
+            await SendAsync(identity,11,peers.Body,0,StillHere,token);
+            await SendAsync(identity,26,LocalPartyP2pPackets.Host(peers.HostSlot),0,StillHere,token);
+            previous.LastRefresh=now;
+            return;
+            static bool InRoom(LocalRaidSharedRunMember m)=>m.Life==LocalRaidSharedMemberLife.Ready
+                &&m.PersonalScene is not ({Active:true} or {AwaitingParentLoad:true});
+        }
         if(changed&&previous is not null)recipient.Context.PeerRoutes?.RetireStale();
         bool Current()=>guard()&&peers.Current();
         await SendAsync(identity,11,peers.Body,0,Current,token);

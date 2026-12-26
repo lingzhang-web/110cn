@@ -1460,6 +1460,8 @@ public static partial class Client110BakalRaidModule
             public bool PendingRosterRefresh { get; set; }
             public Guid ActiveRunId { get; set; }
             public int RoomGeneration { get; set; }
+            public (byte X, byte Y, long StartedAt)? SharedMove { get; set; }
+            public Dictionary<Guid, long> RoomIssuedAt { get; } = [];
             public string? PublishedRosterSignature { get; set; }
             public long LastCampTeleportUtcMs { get; set; }
             public Guid CampRetreatAttempt { get; set; }
@@ -1490,6 +1492,8 @@ public static partial class Client110BakalRaidModule
             {
                 ActiveRunId = runId;
                 RoomGeneration = 0;
+                SharedMove = null;
+                RoomIssuedAt.Clear();
                 CreatedRoomsBySession.Clear();
                 PendingPeerMovesBySession.Clear();
                 ClearPendingPhase2Publish();

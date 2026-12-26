@@ -133,6 +133,20 @@ internal static class RaidSharedHostProjectionTests
         var peer=new LocalPlayerIdentity(peerSession,"cloud:2",peerSession.Id,1,102,1,50,50,1);
         var party=baseRun with {Leader=peer,Members=[new(peer,0,LocalRaidSharedMemberLife.Loading),baseRun.Members.Single()]};
         var survivor=party with {Leader=identity,Members=party.Members.SetItem(0,party.Members[0] with {Life=LocalRaidSharedMemberLife.Exited})};
+        foreach(var mode in new[]{LocalRaidMode.Normal,LocalRaidMode.Hard})
+        {
+            var group=party with {Prepared=prepared with {RaidType=6,Mode=mode},Phase=LocalDungeonPhase.Ready,
+                Members=party.Members.Select(m=>m with {Life=LocalRaidSharedMemberLife.Ready}).ToImmutableArray()};
+            var other=LocalRaidSharedFrames.PeerRooms110(group,identity).Single();
+            Check.Equal((ushort)29,other.Opcode);
+            Check.Equal((byte)0,other.Body[^1]);
+            Check.Equal((byte)0,other.Body[31]);
+            Check.Equal((byte)2,LocalRaidSharedFrames.PeerRooms110(group,peer).Single().Body[^1]);
+            Check.True(!LocalRaidSharedFrames.PeerRooms110(group with {Phase=LocalDungeonPhase.Loading},identity).Any());
+            var left=group with {Members=group.Members.SetItem(0,group.Members[0] with {Life=LocalRaidSharedMemberLife.Exited})};
+            Check.True(!LocalRaidSharedFrames.PeerRooms110(left,identity).Any());
+            Check.True(!LocalRaidSharedFrames.PeerRooms110(left,peer).Any());
+        }
         foreach(bool client110 in new[]{false,true})
         {
             var recipientContext=context with {Client110Bridge=client110};

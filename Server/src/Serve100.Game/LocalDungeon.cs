@@ -717,6 +717,7 @@ public sealed record LocalDungeonLoadedCommand : SessionCommand
 {
     public bool? NativeRequestIsNew { get; init; }
     internal DateTimeOffset ReceivedAt { get; } = DateTimeOffset.UtcNow;
+    public (Guid RunId, byte X, byte Y)? ExpectedRoom { get; init; }
 }
 public sealed record LocalDungeonSceneControlCommand(byte State,byte Kind) : SessionCommand;
 public sealed record LocalDungeonMoveCommand(byte X,byte Y) : SessionCommand
@@ -724,6 +725,7 @@ public sealed record LocalDungeonMoveCommand(byte X,byte Y) : SessionCommand
     // Shared movement plans must observe the same side of a landing boundary.
     internal DateTimeOffset ReceivedAt { get; init; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? VillageLandingSentAt { get; init; }
+    public (Guid RunId, byte X, byte Y)? ExpectedRoom { get; init; }
     public bool Layer { get; init; }
     public ushort Sequence { get; init; }
     public bool PartyFollower {get;init;}
@@ -1845,6 +1847,8 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                 started=LocalLostLandObjectDrops.SealRoom(started,started.Room??definition.Start,character.Id,itemTemplates);
                 return Result(LocalDungeonStatus.EntryStarted,started,true,actorSpace:allocation.Next);
             case LocalDungeonMoveCommand move:
+                if(move.ExpectedRoom is { } source && (run.Room is null || source!=(run.RunId,run.Room.X,run.Room.Y)))
+                    return Result(LocalDungeonStatus.Rejected,run,reason:"Party move source room changed");
                 if(!current||!loading||run.Death is not null&&(!move.PartyFollower||assetsStore is null
                     ||!(LocalGuildPartyDungeonCombatRules.DefeatedMember(account,await ReadAssets(),run)
                         ||run.Client110SpecialLobbyEntry&&LocalRevivalRules.HasCommittedPlayerDeath(await ReadAssets(),run))))
@@ -2091,6 +2095,8 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                     return new("LocalDungeon",new LocalDungeonOutcome(LocalDungeonStatus.RoomStarted,account,changed,true){ClearSettlementState=true});
                 return Result(LocalDungeonStatus.RoomStarted,changed,true);
             case LocalDungeonLoadedCommand loaded:
+                if(loaded.ExpectedRoom is { } expectedRoom && (run.Room is null || expectedRoom!=(run.RunId,run.Room.X,run.Room.Y)))
+                    return Result(LocalDungeonStatus.Rejected,run,reason:"Party load source room changed");
                 if(!current || run.Phase is not (LocalDungeonPhase.Loading or LocalDungeonPhase.Ready))
                     return Result(LocalDungeonStatus.Rejected,run,reason:"No run is awaiting load completion");
                 var loadedRoom=run.Room??run.Definition!.Start;

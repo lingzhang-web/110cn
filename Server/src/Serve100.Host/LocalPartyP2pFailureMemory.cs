@@ -2,26 +2,25 @@ using Microsoft.Extensions.Logging;
 
 namespace Serve100.Host;
 
-// Bounded in-memory P2P direct-failure memory & anti-false-positive account demotion (adapted from S4A21 C5).
-// - Pair failure memory (24h): a pair that failed public direct probing falls back straight to UDP relay next time.
-// - Account demotion (24h): triggered only when the same account fails against >= 2 distinct peer accounts within 24h,
-//   preventing a single bad-network teammate from demoting a healthy player.
+// A timeout is one observation for the entire party. Do not penalize unrelated
+// peers for a single bad handshake, even when every public edge failed.
 public sealed class LocalPartyP2pFailureMemory(TimeProvider? clock = null, ILogger? logger = null)
 {
-    public static readonly TimeSpan PairFailureLifetime = TimeSpan.FromHours(24);
-    public static readonly TimeSpan AccountDemotionLifetime = TimeSpan.FromHours(24);
+    public static readonly TimeSpan PairFailureLifetime = TimeSpan.FromMinutes(10);
+    public static readonly TimeSpan AccountDemotionLifetime = TimeSpan.FromMinutes(10);
     private const int MaxPairEntries = 4096;
     private const int MaxAccountEntries = 2048;
-    private const int DemotionDistinctPeersThreshold = 2;
+    private static readonly TimeSpan EvidenceLifetime = TimeSpan.FromMinutes(30);
+    private readonly record struct Failure(string Peer, string Round, DateTimeOffset Expires);
 
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly ILogger? _logger = logger;
     private readonly object _gate = new();
     private readonly Dictionary<(string Low, string High), DateTimeOffset> _pairFailures = [];
-    private readonly Dictionary<string, Dictionary<string, DateTimeOffset>> _accountPeerFailures = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Failure> _accountPeerFailures = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, DateTimeOffset> _demotedAccounts = new(StringComparer.OrdinalIgnoreCase);
 
-    public void RecordPairDirectFailure(string? accountA, string? accountB)
+    public void RecordPairDirectFailure(string? accountA, string? accountB, string round = "")
     {
         if (string.IsNullOrWhiteSpace(accountA) || string.IsNullOrWhiteSpace(accountB)) return;
         string a = accountA.Trim();
@@ -39,18 +38,14 @@ public sealed class LocalPartyP2pFailureMemory(TimeProvider? clock = null, ILogg
                 EvictExpiredOrOldestPairLocked(now);
             _pairFailures[key] = expires;
 
-            newlyDemotedA = RecordAccountPeerFailureLocked(a, b, now);
-            newlyDemotedB = RecordAccountPeerFailureLocked(b, a, now);
+            newlyDemotedA = RecordAccountPeerFailureLocked(a, b, round, now);
+            newlyDemotedB = RecordAccountPeerFailureLocked(b, a, round, now);
         }
 
-        _logger?.LogInformation("PartyP2pFailureRemembered Low={Low} High={High} LifetimeHours={Hours}",
-            key.Low, key.High, PairFailureLifetime.TotalHours);
-        if (newlyDemotedA)
-            _logger?.LogWarning("PartyP2pAccountDemoted Account={Account} DistinctPeers>={Threshold} LifetimeHours={Hours}",
-                a, DemotionDistinctPeersThreshold, AccountDemotionLifetime.TotalHours);
-        if (newlyDemotedB)
-            _logger?.LogWarning("PartyP2pAccountDemoted Account={Account} DistinctPeers>={Threshold} LifetimeHours={Hours}",
-                b, DemotionDistinctPeersThreshold, AccountDemotionLifetime.TotalHours);
+        _logger?.LogInformation("PartyP2pFailureRemembered LifetimeMinutes={Minutes}", PairFailureLifetime.TotalMinutes);
+        if (newlyDemotedA || newlyDemotedB)
+            _logger?.LogWarning("PartyP2pAccountDemoted Count={Count} LifetimeMinutes={Minutes}",
+                (newlyDemotedA ? 1 : 0) + (newlyDemotedB ? 1 : 0), AccountDemotionLifetime.TotalMinutes);
     }
 
     public bool IsDirectBlocked(string? accountA, string? accountB, out string? reason)
@@ -69,14 +64,14 @@ public sealed class LocalPartyP2pFailureMemory(TimeProvider? clock = null, ILogg
         {
             if (IsAccountDemotedLocked(a, now) || IsAccountDemotedLocked(b, now))
             {
-                reason = "AccountDemoted24h";
+                reason = "AccountDemoted10m";
                 return true;
             }
             if (_pairFailures.TryGetValue(key, out var expires))
             {
                 if (now < expires)
                 {
-                    reason = "PairFail24h";
+                    reason = "PairFail10m";
                     return true;
                 }
                 _pairFailures.Remove(key);
@@ -99,33 +94,25 @@ public sealed class LocalPartyP2pFailureMemory(TimeProvider? clock = null, ILogg
         return false;
     }
 
-    private bool RecordAccountPeerFailureLocked(string account, string peerAccount, DateTimeOffset now)
+    private bool RecordAccountPeerFailureLocked(string account, string peerAccount, string round, DateTimeOffset now)
     {
-        if (!_accountPeerFailures.TryGetValue(account, out var peers))
+        // No round identity means pair-only evidence. Never extend a live block on retransmission.
+        if (string.IsNullOrEmpty(round) || IsAccountDemotedLocked(account, now)) return false;
+        if (_accountPeerFailures.TryGetValue(account, out var previous) && now < previous.Expires)
         {
-            if (_accountPeerFailures.Count >= MaxAccountEntries)
-                PruneAccountEntriesLocked(now);
-            _accountPeerFailures[account] = peers = new(StringComparer.OrdinalIgnoreCase);
+            if (previous.Round == round || string.Equals(previous.Peer, peerAccount, StringComparison.OrdinalIgnoreCase))
+                return false;
+            _accountPeerFailures.Remove(account);
+            if (_demotedAccounts.Count >= MaxAccountEntries)
+                _demotedAccounts.Remove(_demotedAccounts.MinBy(p => p.Value).Key);
+            _demotedAccounts[account] = now + AccountDemotionLifetime;
+            return true;
         }
 
-        // Remove expired peer entries for this account.
-        List<string>? expired = null;
-        foreach (var kvp in peers)
-        {
-            if (now >= kvp.Value) (expired ??= []).Add(kvp.Key);
-        }
-        if (expired is not null)
-        {
-            foreach (var p in expired) peers.Remove(p);
-        }
-
-        peers[peerAccount] = now + AccountDemotionLifetime;
-        if (peers.Count < DemotionDistinctPeersThreshold)
-            return false;
-
-        bool wasDemoted = IsAccountDemotedLocked(account, now);
-        _demotedAccounts[account] = now + AccountDemotionLifetime;
-        return !wasDemoted;
+        if (_accountPeerFailures.Count >= MaxAccountEntries)
+            _accountPeerFailures.Remove(_accountPeerFailures.MinBy(p => p.Value.Expires).Key);
+        _accountPeerFailures[account] = new(peerAccount, round, now + EvidenceLifetime);
+        return false;
     }
 
     private void EvictExpiredOrOldestPairLocked(DateTimeOffset now)
@@ -145,27 +132,6 @@ public sealed class LocalPartyP2pFailureMemory(TimeProvider? clock = null, ILogg
         }
         if (oldestExpiry != DateTimeOffset.MaxValue)
             _pairFailures.Remove(oldestKey);
-    }
-
-    private void PruneAccountEntriesLocked(DateTimeOffset now)
-    {
-        List<string>? empty = null;
-        foreach (var kvp in _accountPeerFailures)
-        {
-            List<string>? dead = null;
-            foreach (var p in kvp.Value)
-                if (now >= p.Value) (dead ??= []).Add(p.Key);
-            if (dead is not null)
-                foreach (var p in dead) kvp.Value.Remove(p);
-            if (kvp.Value.Count == 0) (empty ??= []).Add(kvp.Key);
-        }
-        if (empty is not null)
-            foreach (var a in empty) _accountPeerFailures.Remove(a);
-        if (_accountPeerFailures.Count >= MaxAccountEntries)
-        {
-            string? first = _accountPeerFailures.Keys.FirstOrDefault();
-            if (first is not null) _accountPeerFailures.Remove(first);
-        }
     }
 
     private static (string Low, string High) CanonicalPair(string a, string b)

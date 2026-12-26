@@ -429,7 +429,7 @@ public sealed partial class LocalRaidRecruitDelivery
                 &&loadedMember.PersonalScene is not {Active:true} and not {AwaitingParentLoad:true}
                 &&(receipt.ReadyRun!=loaded.RunId||receipt.ReadyRoom!=loaded.RoomGeneration))
             {
-                await SharedRoomReadyAsync(receiver,receipt,runtime,Guard,token,loadedMember.Life==LocalRaidSharedMemberLife.Dead,client110);receipt.ReadyRun=loaded.RunId;receipt.ReadyRoom=loaded.RoomGeneration;
+                await SharedRoomReadyAsync(receiver,receipt,runtime,Guard,token,loadedMember.Life==LocalRaidSharedMemberLife.Dead,client110,loaded);receipt.ReadyRun=loaded.RunId;receipt.ReadyRoom=loaded.RoomGeneration;
                 receipt.Initialized.Add((loaded.Room.X,loaded.Room.Y));
             }
             // Never skip a required scene/death prefix after a partial send.
@@ -478,7 +478,7 @@ public sealed partial class LocalRaidRecruitDelivery
         {
             // ACK37 belongs only to its real caller. Native scene activation
             // waits for every surviving real member to finish this same room.
-            await SharedRoomReadyAsync(receiver,receipt,runtime,Guard,token,ready.Members.Single(member=>member.Identity==identity).Life==LocalRaidSharedMemberLife.Dead,client110);
+            await SharedRoomReadyAsync(receiver,receipt,runtime,Guard,token,ready.Members.Single(member=>member.Identity==identity).Life==LocalRaidSharedMemberLife.Dead,client110,ready);
             receipt.ReadyRun=ready.RunId;receipt.ReadyRoom=ready.RoomGeneration;
             receipt.Initialized.Add((ready.Room.X,ready.Room.Y));
         }

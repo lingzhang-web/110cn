@@ -8,12 +8,37 @@ internal static class LocalPartyUdpRelayTests
 {
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("Party UDP detects a sustained one-way stream only after both peers sent traffic", OneWay);
         yield return ("Party UDP per-peer NAT mappings forward both ways and reject unrelated sources", Directions);
         yield return ("Party UDP shared NAT checks registered ports and preserves legs when one port changes", SharedNat);
         yield return ("Party UDP shared CGNAT exit preserves active symmetric-NAT legs while explicit RequireSourcePort enforces strict port check", GlobalSharedNat);
         yield return ("Party UDP dual-source (accelerator/multi-WAN), primary supersede, and 3-per-60s relock budget", DualSourceAndRelockBudget);
         yield return ("Party UDP smooth NAT port roaming relearns after idle without allowing active hijack", PortRoamingAfterIdle);
         yield return ("Party UDP stale pairs, range exhaustion, bind rollback and shutdown release sockets", Lifecycle);
+    }
+
+    private static Task OneWay()
+    {
+        var a=new LocalPartyUdpRelay.DirectionWatch();
+        var b=new LocalPartyUdpRelay.DirectionWatch();
+        long tick=System.Diagnostics.Stopwatch.Frequency;
+        for(int i=1;i<=20;i++)a.Observe(tick*i);
+        Check.True(!a.MissingReverse(20*tick,b));
+        b.Observe(20*tick);
+        for(int i=21;i<=27;i++)a.Observe(i*tick);
+        Check.True(!a.MissingReverse(27*tick,b));
+        a.Observe(28*tick);
+        Check.True(a.MissingReverse(28*tick,b));
+        Check.True(!b.MissingReverse(28*tick,a));
+        Check.True(!a.MissingReverse(31*tick,b));
+        b.Observe(31*tick);
+        Check.True(!a.MissingReverse(31*tick,b));
+        a.Observe(60*tick);
+        Check.True(!a.MissingReverse(60*tick,b));
+        b.Reset();
+        for(int i=61;i<=85;i++)a.Observe(tick*i);
+        Check.True(!a.MissingReverse(85*tick,b));
+        return Task.CompletedTask;
     }
 
     private static UdpClient Open(string ip, int port = 0)
