@@ -30,6 +30,11 @@ internal static partial class MySqlReceiptJsonTests
         Check.Throws<InvalidDataException>(()=>MySqlStateStore.ReadAppendReceiptValues(escapedField,CancellationToken.None));
         byte[] valid=Encoding.UTF8.GetBytes("{\"duplicate\":"+value[..^1]+",\"Future\":{\"Title\":\"雪\"}}}");
         Check.Equal("first",MySqlStateStore.ReadAppendReceiptValues(valid,CancellationToken.None)["duplicate"].Result);
+        byte[] equivalent=Encoding.UTF8.GetBytes("{\"dupli\\u0063ate\":"+value+"}");
+        var pair=MySqlStateStore.ReadAppendReceiptValues(equivalent,CancellationToken.None).Single();
+        Check.True(ReferenceEquals(pair.Key,pair.Value.Key));
+        byte[] mismatch=Encoding.UTF8.GetBytes("{\"other\":"+value+"}");
+        Check.Throws<InvalidDataException>(()=>MySqlStateStore.ReadAppendReceiptValues(mismatch,CancellationToken.None));
         foreach(string invalid in new[]{"{}","[]","null","{\"duplicate\":null}","{"})
             Check.Throws<InvalidDataException>(()=>MySqlStateStore.ReadAppendReceiptValues(Encoding.UTF8.GetBytes(invalid),CancellationToken.None));
         Check.Throws<InvalidDataException>(()=>MySqlStateStore.ReadAppendReceiptValues([0xff],CancellationToken.None));

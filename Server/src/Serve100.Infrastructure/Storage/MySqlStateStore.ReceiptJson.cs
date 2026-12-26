@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -59,6 +60,7 @@ internal sealed partial class MySqlStateStore
         // These ordinary reads retain the caller's consistent-snapshot semantics.
         // A second generation read additionally detects a ReadCommitted change
         // between statements. The write fence below always uses a current lock.
+        long started = Stopwatch.GetTimestamp();
         using var query = db.CreateCommand();
         query.Transaction = tx;
         query.CommandText = "SELECT receipts_json FROM local_character_receipts WHERE character_id=@id;" +
@@ -82,12 +84,7 @@ internal sealed partial class MySqlStateStore
                 throw new InvalidDataException("Receipt append sequence is incomplete.");
             byte[] document = rows.GetFieldValue<byte[]>(0);
             tail = ReadReceiptToken(rows, 2);
-            var added = ReadAppendReceiptValues(document, token);
-            if (added.Count == 0) throw new InvalidDataException("Receipt append is empty.");
-            foreach (var pair in added)
-            {
-                if (!builder.TryAdd(pair.Key, pair.Value)) throw new InvalidDataException("Receipt append overwrites permanent history.");
-            }
+            AppendReceiptValues(builder, document, token);
             length = checked(length + document.Length);
             digest = AppendReceiptDigest(digest, document);
         }
@@ -97,6 +94,8 @@ internal sealed partial class MySqlStateStore
             throw new LocalEntryLeaseException();
         var memo = NewReceiptMemo(characterId, values, length, count, digest, generation, seal.Prefix, tail);
         _receiptJson.Put(memo);
+        _factory.ObserveSlow("receipt_load", started, (characterId, count, length),
+            static s => $"char={s.characterId} blocks={s.count} bytes={s.length}");
         return (values, memo);
     }
 
@@ -164,8 +163,7 @@ internal sealed partial class MySqlStateStore
             if (rows.GetInt32(1) != checked(++count)) throw new InvalidDataException("Receipt append sequence is incomplete.");
             byte[] document = rows.GetFieldValue<byte[]>(0);
             tail = ReadReceiptToken(rows, 2);
-            foreach (var pair in ReadAppendReceiptValues(document, token))
-                if (!builder.TryAdd(pair.Key, pair.Value)) throw new InvalidDataException("Receipt append overwrites permanent history.");
+            AppendReceiptValues(builder, document, token);
             length = checked(length + document.Length);
             digest = AppendReceiptDigest(digest, document);
         }
@@ -215,8 +213,17 @@ internal sealed partial class MySqlStateStore
 
     internal static ImmutableDictionary<string, LocalRewardReceipt> ReadAppendReceiptValues(byte[] bytes, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
         var builder = ImmutableDictionary.CreateBuilder<string, LocalRewardReceipt>(StringComparer.Ordinal);
+        AppendReceiptValues(builder, bytes, token);
+        return builder.ToImmutable();
+    }
+
+    // This builder is private to a single read. A parse error discards it before publication.
+    private static void AppendReceiptValues(ImmutableDictionary<string, LocalRewardReceipt>.Builder builder,
+        byte[] bytes, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        int previousCount = builder.Count;
         try
         {
             _ = StrictUtf8.GetCharCount(bytes);
@@ -231,17 +238,17 @@ internal sealed partial class MySqlStateStore
                 {
                     if (reader.Read())
                         throw new InvalidDataException("Receipt append has trailing data.");
-                    if (builder.Count == 0)
+                    if (builder.Count == previousCount)
                         throw new InvalidDataException("Receipt append is empty.");
-                    return builder.ToImmutable();
+                    return;
                 }
 
                 if (reader.TokenType != JsonTokenType.PropertyName)
                     throw new InvalidDataException("Receipt append is malformed.");
 
                 string outerKey = reader.GetString()!;
-                if (builder.ContainsKey(outerKey) || !reader.Read() || reader.TokenType != JsonTokenType.StartObject)
-                    throw new InvalidDataException("Receipt append has a duplicate or malformed receipt.");
+                if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+                    throw new InvalidDataException("Receipt append has a malformed receipt.");
 
                 uint seenFields = 0;
                 HashSet<string>? extraFields = null;
@@ -264,7 +271,10 @@ internal sealed partial class MySqlStateStore
                         seenFields |= 1u;
                         if (!reader.Read() || reader.TokenType is not (JsonTokenType.String or JsonTokenType.Null))
                             throw new InvalidDataException("Receipt Key must be a string.");
-                        key = reader.GetString();
+                        // Validate the redundant JSON key without retaining a second copy of the string.
+                        if (reader.TokenType != JsonTokenType.String || !reader.ValueTextEquals(outerKey))
+                            throw new InvalidDataException("Receipt key differs from the history entry.");
+                        key = outerKey;
                     }
                     else if (reader.ValueTextEquals("Input"u8))
                     {
@@ -350,7 +360,8 @@ internal sealed partial class MySqlStateStore
                     SpecialGrants = specialGrants
                 };
                 ValidateReceiptRecord(outerKey, receipt);
-                builder.Add(outerKey, receipt);
+                if (!builder.TryAdd(outerKey, receipt))
+                    throw new InvalidDataException("Receipt append has a duplicate key or overwrites permanent history.");
             }
 
             throw new InvalidDataException("Receipt append is incomplete.");
