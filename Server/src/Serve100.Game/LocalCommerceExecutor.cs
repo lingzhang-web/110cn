@@ -298,12 +298,19 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                 &&(discardRoom is null||run.SharedPartyGeneration!=Guid.Empty
                     &&!LocalPartyDungeonGuardExecutor.CurrentSharedScene(context.Snapshot,account,run)))
                 return Failure(LocalCommerceStatus.Rejected,"Inventory discard requires the current living loaded dungeon room");
+            // Unsealing magic-sealed equipment belongs to the living inventory owner, not a room merchant.
+            var unsealRoom=commerce is LocalMagicSealCommand&&run is {Phase:not LocalDungeonPhase.Idle}
+                ?LocalDungeonCommerceRules.LoadedRoom(account,run,recovery):null;
+            if(commerce is LocalMagicSealCommand&&run is {Phase:not LocalDungeonPhase.Idle}
+                &&(unsealRoom is null||run.SharedPartyGeneration!=Guid.Empty
+                    &&!LocalPartyDungeonGuardExecutor.CurrentSharedScene(context.Snapshot,account,run)))
+                return Failure(LocalCommerceStatus.Rejected,"Magic-seal unsealing requires the current living loaded dungeon room");
             bool quick=commerce is LocalEquipmentRepairCommand {Quick:1};
             bool oneClick=commerce is LocalEquipmentRepairCommand {OneClick:true} && run is not null
                 && (run.SharedPartyGeneration==Guid.Empty || LocalPartyDungeonGuardExecutor.CurrentSharedScene(context.Snapshot,account,run));
             bool portable=quick||oneClick;
             bool emergencyCubeShop=catalog.AllowsAccountCargoPurchaseMaterials&&commerce is LocalNpcBuyCommand {Npc:0,Shop:280};
-            bool rescuedMerchant=oculusScene&&!portable&&!emergencyCubeShop&&discardRoom is null&&cashRoom is null;
+            bool rescuedMerchant=oculusScene&&!portable&&!emergencyCubeShop&&discardRoom is null&&unsealRoom is null&&cashRoom is null;
             var loaded=commerce is LocalEquipmentRepairCommand && !town && !rescuedMerchant
                 ?LocalDungeonCommerceRules.LoadedRoom(account,run,recovery):null;
             uint placedMerchant=loaded is not null && !portable?catalog.PlacedRepairMerchant(loaded):0;
@@ -339,11 +346,11 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                 ?LocalDungeonCommerceRules.PlacedShopRoom(account,run,recovery,lostLandNpc):null;
             if(catalog.AllowsAccountCargoPurchaseMaterials && lostLandNpc!=0 && lostLandRoom is null)
                 return Failure(LocalCommerceStatus.Rejected,"Lost Land material trade requires the merchant in the cleared room");
-            var dungeonRoom=cashRoom??discardRoom??owlCargoRoom??emergencyCubeRoom??lostLandRoom??(town||rescuedMerchant||deathCoin||challengeShop is not null?null:
+            var dungeonRoom=cashRoom??discardRoom??unsealRoom??owlCargoRoom??emergencyCubeRoom??lostLandRoom??(town||rescuedMerchant||deathCoin||challengeShop is not null?null:
                 portable||placedMerchant!=0?loaded:summonedRoom??LocalDungeonCommerceRules.CurrentRoom(account,run,recovery));
             bool activeRun=run is not null && run.Current(account) && run.Phase!=LocalDungeonPhase.Idle;
             bool serverAuthoritativeCommerce=commerce is LocalEndgameAdmissionCommand or LocalGoldDebitCommand or LocalSystemMailCommand;
-            if(!town && !deathCoin && !serverAuthoritativeCommerce && challengeShop is null && cashRoom is null && discardRoom is null && owlCargoRoom is null && ((!rescuedMerchant&&dungeonRoom is null)
+            if(!town && !deathCoin && !serverAuthoritativeCommerce && challengeShop is null && cashRoom is null && discardRoom is null && unsealRoom is null && owlCargoRoom is null && ((!rescuedMerchant&&dungeonRoom is null)
                 ||commerce is not (LocalNpcBuyCommand or LocalSellCommand or LocalDisassembleCommand or LocalEquipmentRepairCommand)))
                 return Failure(LocalCommerceStatus.Rejected,placement==LocalCommercePlacement.Dungeon
                     ?"Dungeon merchant is available after the current room is cleared"
@@ -390,7 +397,7 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
             }
             // Validate the current merchant before replay too: a cached transaction
             // cannot authorize another room, run or NPC with the same frame sequence.
-            if(dungeonRoom is not null&&cashRoom is null&&commerce is not (LocalEquipmentRepairCommand or LocalInventoryDiscardCommand or LocalAccountCargoGoldCommand or LocalAccountCargoUpgradeCommand))
+            if(dungeonRoom is not null&&cashRoom is null&&commerce is not (LocalEquipmentRepairCommand or LocalInventoryDiscardCommand or LocalMagicSealCommand or LocalAccountCargoGoldCommand or LocalAccountCargoUpgradeCommand))
             {
                 npcStage=LocalNpcPurchaseStage.MerchantEligibility;
                 var (npc,shop)=commerce switch
