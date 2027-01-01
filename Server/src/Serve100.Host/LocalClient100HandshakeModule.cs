@@ -10,12 +10,14 @@ public static class LocalClient100HandshakeModule
         foreach(ushort opcode in new ushort[]{1554,637})
             yield return new(new(TransportKind.Game,PacketDirection.ClientToServer,1,opcode),new Handler(opcode));
     }
+#if !CLIENT110_ONLY
     public static IEnumerable<KeyValuePair<RouteKey,IFrameHandler>> Routes()
     {
         foreach(var route in HandshakeRoutes())
             yield return route;
         yield return new(new(TransportKind.Game,PacketDirection.ClientToServer,1,LocalAuraTeleportPackets.Opcode),new AuraTeleportHandler());
     }
+#endif
     private sealed class Handler(ushort opcode):IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet,RouteContext context,CancellationToken token)
@@ -31,6 +33,7 @@ public static class LocalClient100HandshakeModule
             return new("LocalClient100Handshake",$"opcode={opcode}");
         }
     }
+#if !CLIENT110_ONLY
     private sealed class AuraTeleportHandler:IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet,RouteContext context,CancellationToken token)
@@ -54,4 +57,5 @@ public static class LocalClient100HandshakeModule
             return new("LocalAuraTeleport"+outcome.Result,outcome.Reason);
         }
     }
+#endif
 }

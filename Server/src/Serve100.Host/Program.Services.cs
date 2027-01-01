@@ -17,7 +17,11 @@ public static partial class Program
     private static void RegisterServices(HostApplicationBuilder builder,ServerOptions options,LocalEntryOptions gameplay,
         TestModuleOptions testModules,EffectiveConfiguration effective,string root,string pvf,string probe,string? pvfSha256,
         string diagnostics,string stop,MySqlRuntimeConfiguration database,MySqlWriteLease databaseLease,
-        MySqlWriteLease? testDatabaseLease,CloudDirectAdmission? cloudDirectAdmission,CloudTunnelAdmission? cloudAdmission,
+        MySqlWriteLease? testDatabaseLease,
+#if !CLIENT110_ONLY
+        CloudDirectAdmission? cloudDirectAdmission,
+#endif
+        CloudTunnelAdmission? cloudAdmission,
         RuntimeLogging runtimeLog,byte[]? client110DirectKey=null)
     {
         bool bridge110=options.Client110BridgeEnabled;
@@ -120,7 +124,7 @@ public static partial class Program
             string? expectedPvf=Environment.GetEnvironmentVariable("DNF110_STAGE_EXPECTED_PVF_SHA256");
             string? expectedSummer=Environment.GetEnvironmentVariable("DNF110_STAGE_EXPECTED_RESOURCE_SHA256");
             if(!bridge110||!gameplay.LocalAccountEnabled
-                ||(cloudAdmission is null&&cloudDirectAdmission is null&&client110DirectKey is null)
+                ||(cloudAdmission is null&&client110DirectKey is null)
                 ||expectedPvf is not {Length:64}||!expectedPvf.All(Uri.IsHexDigit)
                 ||expectedSummer is not {Length:64}||!expectedSummer.All(Uri.IsHexDigit)
                 ||!string.Equals(pvfSha256,expectedPvf,StringComparison.OrdinalIgnoreCase))
@@ -327,8 +331,10 @@ public static partial class Program
             builder.Services.AddSingleton(sp=>
             {
                 sp.GetRequiredService<LocalWeiyangAssetCatalog>().Prepare();
+#if !CLIENT110_ONLY
                 if(!bridge110)
                     sp.GetRequiredService<LocalWeiyangRuntimeCatalog>().Prepare();
+#endif
                 return new LocalWeiyangGroundRules(sp.GetRequiredService<ILocalWeiyangDungeonCatalog>(),
                     sp.GetRequiredService<ILocalWeiyangRuntimeCatalog>(),sp.GetRequiredService<ILocalWeiyangOddCatalog>(),sp.GetRequiredService<ILocalWeiyangAssetCatalog>());
             });
@@ -667,15 +673,20 @@ public static partial class Program
             nativePartyNotices:gameplay.LocalAccountEnabled&&gameplay.NativePartyNotices,nativeChannelInformation:gameplay.LocalAccountEnabled,
             skillCatalog:gameplay.LocalAccountEnabled?sp.GetRequiredService<ILocalSkillCatalog>():null,
             petNames:gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalPetNameCatalog>():null,
-            nativeTownProfile140:!bridge110&&gameplay.NativeTownProfile140,cloudAdmission:cloudAdmission,socialTownPresence:!bridge110&&gameplay.LocalAccountEnabled,
+            cloudAdmission:cloudAdmission,
             partyWorld:gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalPartyWorld>():null,
             partyDungeons:gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalPartyDungeonCoordinator>():null,
+#if !CLIENT110_ONLY
+            cloudDirectAdmission:cloudDirectAdmission,
+            nativeTownProfile140:!bridge110&&gameplay.NativeTownProfile140,
+            socialTownPresence:!bridge110&&gameplay.LocalAccountEnabled,
+            adventureDirectory:!bridge110&&gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalEntryModule>().AdventureDirectory:null,
             evildomWar:!bridge110&&gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalEvildomWarHost>():null,
             evildomChallenge:!bridge110&&gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalEvildomChallengeHost>():null,
-            raids:sp.GetService<LocalBlackExileModule>(),cloudDirectAdmission:cloudDirectAdmission,
+#endif
+            raids:sp.GetService<LocalBlackExileModule>(),
             playerConnections:gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalPlayerConnections>():null,
             expertShops:gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalExpertJobShopModule>():null,
-            adventureDirectory:!bridge110&&gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalEntryModule>().AdventureDirectory:null,
             aradConquest:gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalAradConquestService>():null,
             client110DirectAdmission:sp.GetService<Client110DirectAdmission>(),
             client110AvatarActions:bridge110&&gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalUniqueAvatarActionCatalog>():null,

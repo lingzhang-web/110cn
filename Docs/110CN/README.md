@@ -4,6 +4,20 @@
 
 > **安全边界**：本目录仅收录纯文本索引、基线摘要与工作流说明；绝不包含任何客户端二进制、PVF、密钥/`sk.dat` 或 Ghidra 工程大文件。原始分析产物与持久化 Ghidra 工程保存在本机外部目录 `C:\Games\110CN\analysis-20261123\index-110cn\` 与 `C:\Games\110CN\ghidra-project\`。
 
+## 110CN 专用服务端发布
+
+仅支持 110CN 的部署可对游戏服和网关一同指定 `-p:Client110Only=true`。默认构建仍支持旧通道和相关回归测试。以下命令在仓库根目录执行，输出使用独立的空目录。验证脚本需要 PowerShell 7.2 或更高版本。
+
+```powershell
+dotnet publish Server/src/Serve100.Host -c Release -r linux-x64 --self-contained true -p:Client110Only=true -o out110/game
+dotnet publish CloudLauncher/Gateway -c Release -r linux-x64 --self-contained true -p:Client110Only=true -o out110/gateway
+./Tool/Test-Client110Publish.ps1 -Game out110/game -Gateway out110/gateway
+```
+
+专用构建在启动时校验游戏服的 `Server:Client110BridgeEnabled=true` 和网关的 `HF100_GATEWAY_CLIENT110=true`。缺少开关会拒绝启动。直连认证条件与通用版一致。旧版玩法路由、直连、旧城镇同步和 C507 胶囊入口不进入专用发布。保留 1554/637 握手、110 传送、频道、胶囊规则、共享资源和死亡处理。协议样本只在测试程序集使用。
+
+检查脚本从两个发布目录读取程序集元数据，验证旧入口已排除且关键共享类型仍在。另在网关发布目录执行 `./HF100.CloudGateway --self-test-direct` 验证 110 直连。测试工程使用默认构建。切换回通用版时一并恢复配套的游戏服、网关和配置。无需迁移数据库。
+
 ## 文档索引
 
 1. **[UNPACK_AND_BASELINE.md](UNPACK_AND_BASELINE.md)** — 版本基线核对总表、现有解包产物全景地图、不同场景选图决策矩阵、100 vs 110 PVF 错位说明，以及**阶段四：定点脱虚拟化 / 去混淆准入规范与登记模板**。

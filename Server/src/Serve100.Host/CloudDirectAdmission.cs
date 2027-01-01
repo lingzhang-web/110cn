@@ -6,8 +6,6 @@ using System.Text;
 
 namespace Serve100.Host;
 
-internal sealed class CloudDirectAdmissionRejectedException(string message) : IOException(message);
-
 /// <summary>TLS and launch proof run before the existing connection lifecycle. Caller owns the certificate.</summary>
 public sealed class CloudDirectAdmission
 {

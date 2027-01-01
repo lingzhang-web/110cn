@@ -7,7 +7,11 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AssemblyName>HF100.CloudGateway</AssemblyName>
     <PublishReadyToRun Condition="'$(PublishReadyToRun)' == '' and '$(Configuration)' == 'Release' and '$(RuntimeIdentifier)' != ''">true</PublishReadyToRun>
+    <DefineConstants Condition="'$(Client110Only)' == 'true'">$(DefineConstants);CLIENT110_ONLY</DefineConstants>
   </PropertyGroup>
+  <ItemGroup Condition="'$(Client110Only)' == 'true'">
+    <Compile Remove="CloudDirectGateway.cs" />
+  </ItemGroup>
   <ItemGroup>
     <Compile Include="../../Server/src/Serve100.Host/DanjinContracts.cs" Link="DanjinContracts.cs" />
     <Compile Include="../../Server/src/Serve100.Host/DanjinMailbox.cs" Link="DanjinMailbox.cs" />
@@ -18,7 +22,7 @@
     <ProjectReference Include="../../Server/src/Serve100.Infrastructure/Serve100.Infrastructure.csproj" />
     <Compile Include="../../Server/src/Serve100.Host/DamageFeed.cs" Link="DamageFeed.cs" />
     <Compile Include="../../Server/src/Serve100.Host/CloudTunnelTicket.cs" Link="CloudTunnelTicket.cs" />
-    <Compile Include="../../Server/src/Serve100.Host/CloudDirectTicket.cs" Link="CloudDirectTicket.cs" />
+    <Compile Condition="'$(Client110Only)' != 'true'" Include="../../Server/src/Serve100.Host/CloudDirectTicket.cs" Link="CloudDirectTicket.cs" />
     <Compile Include="../../Server/src/Serve100.Host/Client110NativeTicket.cs" Link="Client110NativeTicket.cs" />
     <Compile Include="../../Server/src/Serve100.Host/CloudTunnelAdmission.cs" Link="CloudTunnelAdmission.cs" />
     <Compile Include="../../Server/src/Serve100.Host/BoundedConsoleTextWriter.cs" Link="BoundedConsoleTextWriter.cs" />

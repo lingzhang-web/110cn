@@ -97,6 +97,10 @@ public static partial class Program
             builder.Logging.AddJsonConsole(o=> {o.IncludeScopes=true;o.UseUtcTimestamp=true;o.TimestampFormat="yyyy-MM-ddTHH:mm:ss.fffZ";});
             builder.Logging.AddFilter<Microsoft.Extensions.Logging.Console.ConsoleLoggerProvider>("Serve100.Host.TcpServer",LogLevel.Warning);
             var options=builder.Configuration.GetSection("Server").Get<ServerOptions>() ?? new();
+#if CLIENT110_ONLY
+            if(!options.Client110BridgeEnabled)
+                throw new InvalidOperationException("This build requires Server:Client110BridgeEnabled=true.");
+#endif
             bool directEnabled=string.Equals(Environment.GetEnvironmentVariable("S9A1_CLOUD_DIRECT_ENABLED"),"true",StringComparison.OrdinalIgnoreCase);
             if(directEnabled!=options.CloudDirectEnabled)throw new InvalidOperationException("Direct TLS requires both Server:CloudDirectEnabled and S9A1_CLOUD_DIRECT_ENABLED=true.");
             if(directEnabled&&Environment.GetEnvironmentVariable("S9A1_CLOUD_DIRECT_ADDRESS") is {Length:>0} directAddress)
@@ -125,13 +129,15 @@ public static partial class Program
                 throw new InvalidOperationException("Bakal card completion testing is available only with local account admission.");
             if(directEnabled&&!cloudEnabled)throw new InvalidOperationException("Direct TLS requires S9A1_CLOUD_ENABLED=true and the cloud account schema.");
             if((cloudEnabled||directEnabled)&&!gameplay.LocalAccountEnabled)throw new InvalidOperationException("Cloud admission requires the formal game entry mode.");
+#if !CLIENT110_ONLY
             bool direct100=directEnabled&&!options.Client110BridgeEnabled;
-            bool direct110=directEnabled&&options.Client110BridgeEnabled;
             using var directCertificate=direct100?System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12FromFile(
                 Environment.GetEnvironmentVariable("HF100_GATEWAY_CERTIFICATE")??throw new InvalidOperationException("Direct TLS requires HF100_GATEWAY_CERTIFICATE."),
                 Environment.GetEnvironmentVariable("HF100_GATEWAY_CERTIFICATE_PASSWORD")):null;
             CloudDirectAdmission? cloudDirectAdmission=direct100?new(directCertificate!,
                 CloudTunnelTicket.ReadKey(Environment.GetEnvironmentVariable("S9A1_CLOUD_TUNNEL_KEY")),gameplay.NativeTownProfile140):null;
+#endif
+            bool direct110=directEnabled&&options.Client110BridgeEnabled;
             byte[]? client110DirectKey=direct110?CloudTunnelTicket.ReadKey(Environment.GetEnvironmentVariable("S9A1_CLOUD_TUNNEL_KEY")):null;
             CloudTunnelAdmission? cloudAdmission=cloudEnabled&&!directEnabled
                 ?new(CloudTunnelTicket.ReadKey(Environment.GetEnvironmentVariable("S9A1_CLOUD_TUNNEL_KEY")),gameplay.NativeTownProfile140):null;
@@ -176,7 +182,11 @@ public static partial class Program
             if(File.Exists(stop)) File.Delete(stop); // Owned stop request only; never touches the original service.
             builder.Services.Configure<HostOptions>(o=>o.ShutdownTimeout=TimeSpan.FromSeconds(15));
             RegisterServices(builder,options,gameplay,testModules,effective,root,pvf,probe,pvfSha256,
-                diagnostics,stop,database,databaseLease,testDatabaseLease,cloudDirectAdmission,cloudAdmission,runtimeLog!,client110DirectKey);
+                diagnostics,stop,database,databaseLease,testDatabaseLease,
+#if !CLIENT110_ONLY
+                cloudDirectAdmission,
+#endif
+                cloudAdmission,runtimeLog!,client110DirectKey);
             var host=builder.Build();Exception? primaryFailure=null;
             try
             {

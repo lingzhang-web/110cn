@@ -19,7 +19,10 @@ public sealed class TcpServer : IAsyncDisposable
     private readonly IConnectionLifecycle? _lifecycle;
     private readonly LocalAradConquestService? _aradConquest;
     private readonly CloudTunnelAdmission? _cloudAdmission;
+#if !CLIENT110_ONLY
     private readonly CloudDirectAdmission? _cloudDirectAdmission;
+#endif
+    private LocalAdventureDirectory? AdventureDirectory {get;}
     private readonly Client110DirectAdmission? _client110DirectAdmission;
     private readonly bool _ownsPlayers;
     public LocalPlayerConnections Players {get;}
@@ -27,8 +30,10 @@ public sealed class TcpServer : IAsyncDisposable
     private readonly LocalExpertJobShopProjection? _expertShops;
     private readonly LocalPartyModule? _parties;
     private readonly LocalPartyDungeonHost? _partyDungeons;
+#if !CLIENT110_ONLY
     private readonly LocalEvildomWarHost? _evildomWar;
     private readonly LocalEvildomChallengeHost? _evildomChallenge;
+#endif
     private readonly LocalPartyUdpIdentifyServer? _udpIdentify;
     private readonly LocalPartyRelaySourceDirectory _relaySources=new();
     private readonly LocalPartyUdpRelay? _udpRelay;
@@ -149,7 +154,6 @@ public sealed class TcpServer : IAsyncDisposable
     public bool NativeChannelInformation { get; }
     public bool NativeTownProfile140 {get;}
     private ILocalSkillCatalog? SkillCatalog {get;}
-    private LocalAdventureDirectory? AdventureDirectory {get;}
     public ILocalPetNameCatalog? PetNames { get; }
     private readonly ILocalUniqueAvatarActionCatalog? _client110AvatarActions;
     private readonly ILocalFateCatalog? _client110Fate;
@@ -157,7 +161,10 @@ public sealed class TcpServer : IAsyncDisposable
         Func<GameSession>? sessionFactory = null, IConnectionLifecycle? lifecycle = null, string? runId = null,bool nativePartyNotices=false,bool nativeChannelInformation=false,
         ILocalPetNameCatalog? petNames=null,bool nativeTownProfile140=false,CloudTunnelAdmission? cloudAdmission=null,
         LocalPartyWorld? partyWorld=null,bool socialTownPresence=false,LocalPartyDungeonCoordinator? partyDungeons=null,
-        CloudDirectAdmission? cloudDirectAdmission=null,LocalPlayerConnections? playerConnections=null,
+#if !CLIENT110_ONLY
+        CloudDirectAdmission? cloudDirectAdmission=null,
+#endif
+        LocalPlayerConnections? playerConnections=null,
         LocalBlackExileModule? raids=null,LocalEvildomWarHost? evildomWar=null,LocalEvildomChallengeHost? evildomChallenge=null,ILocalSkillCatalog? skillCatalog=null,
         LocalExpertJobShopModule? expertShops=null,LocalAdventureDirectory? adventureDirectory=null,LocalAradConquestService? aradConquest=null,
         Client110DirectAdmission? client110DirectAdmission=null,
@@ -172,8 +179,12 @@ public sealed class TcpServer : IAsyncDisposable
         _sessionFactory=sessionFactory ?? (()=>new GameSession(options.SessionQueueCapacity,new FoundationExecutor()));
         _lifecycle=lifecycle;
         _aradConquest=aradConquest;
-        AdventureDirectory=adventureDirectory;
         _cloudAdmission=cloudAdmission;
+#if CLIENT110_ONLY
+        if(!options.Client110BridgeEnabled||options.CloudDirectEnabled!=(client110DirectAdmission is not null)
+            ||(cloudAdmission is not null&&client110DirectAdmission is not null))
+            throw new InvalidOperationException("110CN listeners require matching admission and explicit direct configuration");
+#else
         bool hasDirectAdmission=cloudDirectAdmission is not null||client110DirectAdmission is not null;
         if(options.CloudDirectEnabled!=hasDirectAdmission
             ||(cloudAdmission is not null&&hasDirectAdmission)
@@ -182,6 +193,10 @@ public sealed class TcpServer : IAsyncDisposable
             ||(cloudDirectAdmission is not null&&options.Client110BridgeEnabled))
             throw new InvalidOperationException("Direct cloud listeners require exclusive matching admission and explicit direct configuration");
         _cloudDirectAdmission=cloudDirectAdmission;
+        _evildomWar=evildomWar;
+        _evildomChallenge=evildomChallenge;
+#endif
+        AdventureDirectory=adventureDirectory;
         _client110DirectAdmission=client110DirectAdmission;
         _ownsPlayers=playerConnections is null;Players=playerConnections??new(options.MaximumConnections);
         if(Players.MaximumConnections!=options.MaximumConnections)
@@ -192,10 +207,11 @@ public sealed class TcpServer : IAsyncDisposable
         _expertShops=expertShops is null?null:new LocalExpertJobShopProjection(expertShops);
         if(partyDungeons is not null&&partyWorld is null)throw new ArgumentException("Shared dungeons require their existing party owner");
         _partyDungeons=partyDungeons is null?null:new LocalPartyDungeonHost(partyWorld!,partyDungeons);
-        _evildomWar=evildomWar;
-        _evildomChallenge=evildomChallenge;
         bool nativePeers=options.NativeP2pEnabled&&nativePartyNotices&&nativeChannelInformation;
-        _udpIdentify=partyDungeons is not null||evildomWar is not null||evildomChallenge is not null||nativePeers
+        _udpIdentify=partyDungeons is not null||nativePeers
+#if !CLIENT110_ONLY
+            ||evildomWar is not null||evildomChallenge is not null
+#endif
             ?new LocalPartyUdpIdentifyServer(options):null;
         _partyWorld=partyWorld;
         _bakalRaid=bakalRaid;
@@ -414,7 +430,9 @@ public sealed class TcpServer : IAsyncDisposable
     {
         private readonly TcpServer _server;
         private readonly Socket _socket;
+#if !CLIENT110_ONLY
         private System.Net.Security.SslStream? _stream;
+#endif
         private readonly TransportKind _kind;
         private readonly int _channelId;
         private readonly uint _nativePeerKey;
@@ -777,9 +795,12 @@ public sealed class TcpServer : IAsyncDisposable
             try
             {
                 byte[][]? prefetchedFrames=null;
+#if !CLIENT110_ONLY
                 if(_server._cloudDirectAdmission is {} direct)
                     (_stream,_authenticatedAccount)=await direct.AuthenticateAsync(_socket,_closed.Token);
-                else if(_server._client110DirectAdmission is {} direct110 && _kind==TransportKind.Game)
+                else
+#endif
+                if(_server._client110DirectAdmission is {} direct110 && _kind==TransportKind.Game)
                 {
                     var admitted=await direct110.AuthenticateAsync(_socket,_frames,_channelId,_server._udpIdentify?.Endpoint,_server._options.MaximumFrameBytes,_closed.Token);
                     _authenticatedAccount=admitted.Account;
@@ -836,7 +857,9 @@ public sealed class TcpServer : IAsyncDisposable
                         correlation:pendingSend.Correlation,state:pendingSend.State).AsTask());
                 }
                 await Cleanup("DispatchJoin",()=>dispatch,true);await Cleanup("PeerMonitorJoin",()=>monitor,true);
+#if !CLIENT110_ONLY
                 if(_stream is not null)await Cleanup("TlsDispose",()=>_stream.DisposeAsync().AsTask());
+#endif
                 await Cleanup("OwnerJoin",()=>_session.Completion);
                 if(_server._aradConquest is {} conquest&&_session.UncertainCommit==null&&_conquestClose is {} end&&AradOnlineFrom(end.Utc,end.Stamp) is {} from
                     &&_session.Snapshot.Get<LocalAccountSnapshot>() is {} closing&&LocalAradConquestService.Active(closing))
@@ -855,10 +878,12 @@ public sealed class TcpServer : IAsyncDisposable
                         await Trace(_dispatchRaw,"CommitOutcomeUnknown",detail,payload:_dispatchPayload,correlation:_dispatchCorrelation,exception:fault.Cause);
                     });
                 }
+#if !CLIENT110_ONLY
                 if(_server._evildomWar is {} war&&_kind==TransportKind.Game)
                     await Cleanup("EvildomWarClosed",()=>war.CloseAsync(Context(),CancellationToken.None));
                 if(_server._evildomChallenge is {} challenge&&_kind==TransportKind.Game)
                     await Cleanup("EvildomChallengeClosed",()=>challenge.CloseAsync(Context(),CancellationToken.None));
+#endif
                 if(_server._parties is {} parties&&_kind==TransportKind.Game)
                     await Cleanup("PartyClosed",()=>parties.ClosedAsync(Context(),CancellationToken.None));
                 if(_server._lifecycle!=null)await Cleanup("LifecycleClosed",()=>_server._lifecycle.ClosedAsync(_kind,_session).AsTask());
@@ -919,8 +944,11 @@ public sealed class TcpServer : IAsyncDisposable
                     }
                     else
                     {
-                        int count=_stream is null?await _socket.ReceiveAsync(buffer,SocketFlags.None,_closed.Token)
-                            :await _stream.ReadAsync(buffer,_closed.Token);
+                        int count=
+#if !CLIENT110_ONLY
+                            _stream is not null ? await _stream.ReadAsync(buffer,_closed.Token) :
+#endif
+                            await _socket.ReceiveAsync(buffer,SocketFlags.None,_closed.Token);
                         if(count==0) { _frames.Complete();return; }
                         frames=_frames.Push(buffer.AsSpan(0,count));
                     }
@@ -978,8 +1006,12 @@ public sealed class TcpServer : IAsyncDisposable
                             :ProjectPayload(packet);
                         await Trace(raw,"DispatchStarted",payload:payload);
                         bool partyCommand=_server._parties?.Handles(packet)==true;
+#if CLIENT110_ONLY
+                        const bool warCommand=false, challengeCommand=false;
+#else
                         bool warCommand=_server._evildomWar?.Handles(packet,_channelId)==true;
                         bool challengeCommand=_server._evildomChallenge?.Handles(packet,_channelId)==true;
+#endif
                         if(!_server._routes.TryGet(packet.Key,out var handler)&&!partyCommand&&!warCommand&&!challengeCommand)
                         {
                             await Trace(raw,"UnsupportedOpcode","PENDING; no reply sent",payload:payload);
@@ -1104,9 +1136,14 @@ public sealed class TcpServer : IAsyncDisposable
                         RouteResult result;
                         try
                         {
+#if !CLIENT110_ONLY
                             var warResult=_server._evildomWar is {} war?await war.HandleAsync(packet,context,_closed.Token):null;
                             var challengeResult=warResult is null&&_server._evildomChallenge is {} challenge?await challenge.HandleAsync(packet,context,_closed.Token):null;
-                            result=warResult??challengeResult??(_server._parties is {} parties&&packet.Transport==TransportKind.Game
+                            result=warResult??challengeResult??
+#else
+                            result=
+#endif
+                                (_server._parties is {} parties&&packet.Transport==TransportKind.Game
                                 ?await parties.HandleAsync(packet,handler,context,_closed.Token)
                                 :await handler.HandleAsync(packet,context,_closed.Token));
                         }
@@ -1120,7 +1157,9 @@ public sealed class TcpServer : IAsyncDisposable
                             result=new("LocalPartyDungeonRejected",refusal.Message);
                         }
                         ObserveAradPresence();
+#if !CLIENT110_ONLY
                         if(!_server._options.Client110BridgeEnabled&&_server._evildomWar is {} counters)await counters.SyncCountersAsync(packet,context,_closed.Token);
+#endif
                         if(packet.Class==1&&packet.Opcode==19)_appearance.MoveCompleted();
                         if(_kind==TransportKind.Game&&beforeDispatch.Get<LocalAccountSnapshot>() is {} priorAdventure
                             &&_session.Snapshot.Get<LocalAccountSnapshot>() is {} afterAdventure&&priorAdventure.Epoch==afterAdventure.Epoch
@@ -1137,10 +1176,12 @@ public sealed class TcpServer : IAsyncDisposable
                                         await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,LocalAdventurePackets.ProfileNotice,
                                             packet.Sequence,Client110AccountFlagModule.BuildProfile110(afterAdventure,ack:false,mode:1)),_closed.Token);
                                 }
+#if !CLIENT110_ONLY
                                 else if(_server.AdventureDirectory is {} directory&&afterAdventure.Adventure.Name!=null
                                     &&priorAdventure.Adventure.Points0!=afterAdventure.Adventure.Points0)
                                     await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,LocalAdventurePackets.ProfileNotice,
                                         packet.Sequence,LocalAdventureModule.Profile(afterAdventure,directory,false)),_closed.Token);
+#endif
                                 if(priorAdventure.Adventure.Level!=afterAdventure.Adventure.Level
                                     ||priorAdventure.Adventure.LevelExperience!=afterAdventure.Adventure.LevelExperience
                                     ||priorAdventure.Adventure.CapsuleCharge!=afterAdventure.Adventure.CapsuleCharge)
@@ -1499,17 +1540,27 @@ public sealed class TcpServer : IAsyncDisposable
             int timeoutMs=_server._options.SendWriteTimeoutMilliseconds;
             if(timeoutMs<=0)
             {
-                if(_stream is null)return await _socket.SendAsync(slice,SocketFlags.None,_closed.Token);
-                await _stream.WriteAsync(slice,_closed.Token);
-                return slice.Length;
+#if !CLIENT110_ONLY
+                if(_stream is not null)
+                {
+                    await _stream.WriteAsync(slice,_closed.Token);
+                    return slice.Length;
+                }
+#endif
+                return await _socket.SendAsync(slice,SocketFlags.None,_closed.Token);
             }
             using var writeTimeout=CancellationTokenSource.CreateLinkedTokenSource(_closed.Token);
             writeTimeout.CancelAfter(timeoutMs);
             try
             {
-                if(_stream is null)return await _socket.SendAsync(slice,SocketFlags.None,writeTimeout.Token);
-                await _stream.WriteAsync(slice,writeTimeout.Token);
-                return slice.Length;
+#if !CLIENT110_ONLY
+                if(_stream is not null)
+                {
+                    await _stream.WriteAsync(slice,writeTimeout.Token);
+                    return slice.Length;
+                }
+#endif
+                return await _socket.SendAsync(slice,SocketFlags.None,writeTimeout.Token);
             }
             catch(OperationCanceledException) when(!_closed.IsCancellationRequested&&writeTimeout.IsCancellationRequested)
             {

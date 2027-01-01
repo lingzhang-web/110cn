@@ -2,7 +2,11 @@
   <PropertyGroup><OutputType>Exe</OutputType><ServerGarbageCollection>true</ServerGarbageCollection>
     <TieredCompilation>false</TieredCompilation>
     <PublishReadyToRun Condition="'$(PublishReadyToRun)' == '' and '$(Configuration)' == 'Release' and '$(RuntimeIdentifier)' != ''">true</PublishReadyToRun>
+    <DefineConstants Condition="'$(Client110Only)' == 'true'">$(DefineConstants);CLIENT110_ONLY</DefineConstants>
   </PropertyGroup>
+  <ItemGroup Condition="'$(Client110Only)' == 'true'">
+    <Compile Remove="Client100GameplayRoutes.cs;LocalLevel100CapsuleModule.cs;CloudDirectAdmission.cs;CloudDirectTicket.cs" />
+  </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="ChinaOperatorIp/*.txt" LogicalName="ChinaOperatorIp.%(Filename)" />
     <Content Include="GmWeb/**/*" CopyToOutputDirectory="PreserveNewest" />

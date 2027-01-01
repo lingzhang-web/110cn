@@ -1,6 +1,6 @@
 # 2021 全年活动 PVF 候选工具
 
-此目录是离线维护工具，不接入服务端运行链。格式依据为本仓库 `Server/src/Serve100.Infrastructure/Resources/NativePvf100` 的 `PvfArchive.cs`、`PvfDecryptor.cs`、`Client100Envelope.cs`。需要 Python 3.11+ 和 `cryptography==44.0.0`。不内嵌真实解码配置，不读取玩家库。
+此目录是离线维护工具，不接入服务端运行链。格式依据为本仓库 `Server/src/Serve100.Infrastructure/Resources/NativePvf100` 的 `PvfArchive.cs`、`PvfDecryptor.cs` 和本目录的 Python 工具。需要 Python 3.11+ 和 `cryptography==44.0.0`。不内嵌真实解码配置，不读取玩家库。
 
 从仓库根目录执行，所有输出使用新的路径：
 

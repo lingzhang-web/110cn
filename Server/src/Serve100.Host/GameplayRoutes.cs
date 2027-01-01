@@ -8,7 +8,13 @@ public static class GameplayRoutes
 {
     public static IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> Create(
         IServiceProvider services, bool delegatedCombat, bool raidLobbies = false, bool client110Bridge = false)
-        => client110Bridge
-            ? Client110GameplayRoutes.Create(services, raidLobbies)
-            : Client100GameplayRoutes.Create(services, delegatedCombat, raidLobbies);
+    {
+        if (client110Bridge)
+            return Client110GameplayRoutes.Create(services, raidLobbies);
+#if CLIENT110_ONLY
+        throw new InvalidOperationException("This build requires Client110BridgeEnabled.");
+#else
+        return Client100GameplayRoutes.Create(services, delegatedCombat, raidLobbies);
+#endif
+    }
 }

@@ -18,6 +18,7 @@ internal static class CloudDirectGatewaySelfTest
 {
     internal static async Task RunAsync()
     {
+#if !CLIENT110_ONLY
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         using var rsa = RSA.Create(2048);
         var request = new CertificateRequest("CN=127.0.0.1", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -77,6 +78,7 @@ internal static class CloudDirectGatewaySelfTest
             try { await backend; } catch (OperationCanceledException) { } catch (SocketException) { } catch (AuthenticationException) { } catch (IOException) { }
             CryptographicOperations.ZeroMemory(key);
         }
+#endif
         await RunClient110Async();
     }
 
@@ -211,6 +213,7 @@ internal static class CloudDirectGatewaySelfTest
         Console.WriteLine("PASS 110CN Danjin HTTPS handler grant isolation, binding, quota, mailbox, receipt.");
     }
 
+#if !CLIENT110_ONLY
     private static async Task ServeAsync(TcpListener listener, X509Certificate2 certificate, byte[] key, CancellationToken token,
         string acknowledgement = "S9A1-DIRECT-OK1\n")
     {
@@ -245,6 +248,7 @@ internal static class CloudDirectGatewaySelfTest
         Require(CryptographicOperations.FixedTimeEquals(expected, Convert.FromHexString(fields[3])), "Independent HMAC verification.");
     }
 
+#endif
     private static void Require(bool value, string message)
     {
         if (!value) throw new InvalidOperationException(message);

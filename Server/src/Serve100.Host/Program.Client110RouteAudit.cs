@@ -45,7 +45,11 @@ public static partial class Program
         RegisterServices(builder, options, gameplay, new(), config, config.Root,
             config.PvfPath, config.PvfProbe, pvfSha256, config.OwnedRuntimePath("Diagnostics:Frames"),
             config.OwnedRuntimePath("Lifecycle:StopFile"), new(factory, Guid.NewGuid()), lease,
-            null, null, null, null!);
+            testDatabaseLease: null,
+#if !CLIENT110_ONLY
+            cloudDirectAdmission: null,
+#endif
+            cloudAdmission: null, runtimeLog: null!);
         // Guild extension initialization normally reads or imports storage. Its route shape only
         // requires the store instance, so use the existing in-memory store for this offline command.
         builder.Services.Replace(ServiceDescriptor.Singleton(new Client110GuildStateStore()));
