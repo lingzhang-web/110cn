@@ -149,6 +149,10 @@ public static partial class LocalDungeonCombatRules
                 AnyDeadCode(GaeBolgHerzMonsterCode),
             100003325u when room.X==def.BossX&&room.Y==def.BossY&&def.MazeIndex==1 =>
                 AnyDeadCode(109015730u)||AnyDeadCode(109015736u),
+            // 110CN 主线「黑暗中残留的不安」(Quest 3244, 暗精灵墓地 35, map 91436)：
+            // Action/91436.act 在 Boss 65613 死亡时立刻触发过场 14621 切入 91437，
+            // 未清完的 109015879 小怪无法再击杀，核心 Boss 65613 死亡即判定清房通关。
+            35u when room.MapId==91436u => AnyDeadCode(65613u),
             _ => false
         };
     }
